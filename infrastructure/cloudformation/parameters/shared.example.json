@@ -1,0 +1,6 @@
+[
+  {"ParameterKey":"ProjectName","ParameterValue":"cos-agent"},
+  {"ParameterKey":"Owner","ParameterValue":"REPLACE_WITH_OWNER"},
+  {"ParameterKey":"CostCenter","ParameterValue":"REPLACE_WITH_COST_CENTER"},
+  {"ParameterKey":"CmdbId","ParameterValue":"REPLACE_WITH_CMDB_ID"}
+]

@@ -1,0 +1,36 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Pfizer CoS MCP",
+    "description": "Backend-proxied CoS MCP. Requires an end-user OAuth connection to the CoS API, never a shared Snowflake PAT.",
+    "version": "1.0"
+  },
+  "host": "cos-api.example.invalid",
+  "basePath": "/api/mcp",
+  "schemes": ["https"],
+  "paths": {
+    "/": {
+      "post": {
+        "summary": "CoS MCP Server",
+        "description": "Discover and call cos-analysis for governed Cost of Sales analysis.",
+        "operationId": "InvokeCoSMCP",
+        "x-ms-agentic-protocol": "mcp-streamable-1.0",
+        "responses": {
+          "200": {"description": "MCP JSON-RPC response"}
+        }
+      }
+    }
+  },
+  "securityDefinitions": {
+    "oauth2": {
+      "type": "oauth2",
+      "flow": "accessCode",
+      "authorizationUrl": "https://login.microsoftonline.com/<TENANT_ID>/oauth2/v2.0/authorize",
+      "tokenUrl": "https://login.microsoftonline.com/<TENANT_ID>/oauth2/v2.0/token",
+      "scopes": {
+        "api://<COS_API_APP_ID>/cos.access": "Use CoS analysis as the signed-in user"
+      }
+    }
+  },
+  "security": [{"oauth2": ["api://<COS_API_APP_ID>/cos.access"]}]
+}

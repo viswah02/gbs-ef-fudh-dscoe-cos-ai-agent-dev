@@ -1,0 +1,63 @@
+# Secrets
+.env
+.env.*
+!.env.example
+tools/snowflake-pipeline/.snowflake.local.json
+# Snowflake connection configs
+**/.snowflake/
+**/connections.toml
+*.local.json
+
+infrastructure/*
+!infrastructure/cloudformation/
+infrastructure/cloudformation/parameters/*.json
+!infrastructure/cloudformation/parameters/*.example.json
+tools/
+semantic/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node / Vite
+.vscode/
+.github/*
+!.github/workflows/
+node_modules/
+dist/
+.vite/
+coverage/
+*.tsbuildinfo
+frontend/vite.config.d.ts
+frontend/vite.config.js
+
+# Output redirects
+*_output.txt
+
+# Local dev support files
+*.csv
+*.xlsx
+*.xls
+data/
+fixtures/raw/
+tools/**/inspection_report.*
+tools/**/inspection_profile.*
+tools/**/results.*
+tools/**/outputs/
+tools/**/agent_results.*
+tools/**/scorecard.*
+tools/**/adequacy_history.*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+*.log
+
+# Local Snowflake scratch/probe scripts and logs
+.snowlive/

@@ -1,0 +1,19 @@
+[
+  {"ParameterKey":"ProjectName","ParameterValue":"cos-agent"},
+  {"ParameterKey":"GitHubOrganization","ParameterValue":"REPLACE_WITH_GITHUB_ORGANIZATION"},
+  {"ParameterKey":"GitHubRepository","ParameterValue":"REPLACE_WITH_GITHUB_REPOSITORY"},
+  {"ParameterKey":"DevGitHubEnvironment","ParameterValue":"dev"},
+  {"ParameterKey":"QaGitHubEnvironment","ParameterValue":"qa"},
+  {"ParameterKey":"ProductionGitHubEnvironment","ParameterValue":"production"},
+  {"ParameterKey":"ExistingGitHubOidcProviderArn","ParameterValue":"arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"},
+  {"ParameterKey":"ProvisionGitHubDeploymentRoles","ParameterValue":"false"},
+  {"ParameterKey":"ProvisionDevGitHubDeploymentRole","ParameterValue":"false"},
+  {"ParameterKey":"PermissionsBoundaryArn","ParameterValue":"arn:aws:iam::111111111111:policy/REPLACE_WITH_APPROVED_BOUNDARY"},
+  {"ParameterKey":"QaHostedZoneId","ParameterValue":"NONE"},
+  {"ParameterKey":"ProductionHostedZoneId","ParameterValue":"NONE"},
+  {"ParameterKey":"CreateElasticBeanstalkServiceLinkedRole","ParameterValue":"false"},
+  {"ParameterKey":"CreateAutoScalingServiceLinkedRole","ParameterValue":"false"},
+  {"ParameterKey":"Owner","ParameterValue":"REPLACE_WITH_OWNER"},
+  {"ParameterKey":"CostCenter","ParameterValue":"REPLACE_WITH_COST_CENTER"},
+  {"ParameterKey":"CmdbId","ParameterValue":"REPLACE_WITH_CMDB_ID"}
+]

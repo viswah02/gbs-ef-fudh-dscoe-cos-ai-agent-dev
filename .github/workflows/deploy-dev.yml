@@ -1,0 +1,341 @@
+name: Validate and deploy development
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - backend/**
+      - frontend/**
+      - docker/**
+      - .github/workflows/deploy-dev.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-dev
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Test and build application
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out exact commit
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Test and lint backend
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m pytest
+          python -m ruff check .
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Test, lint, and build frontend
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: ''
+          VITE_AUTH_PROVIDER: pingfederate
+          VITE_LOCAL_AUTH_BYPASS: 'false'
+          VITE_DEVELOPER_LIVE_REPORT: 'false'
+          VITE_DEVELOPER_SERVICE_ACCOUNT: 'false'
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run lint
+          npm test -- --run
+          npm run build
+
+  publish:
+    name: Build, scan, and publish immutable Dev release
+    if: github.ref == 'refs/heads/dev'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: dev
+    outputs:
+      version-label: ${{ steps.release.outputs.version_label }}
+    steps:
+      - name: Check out exact commit
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_DEPLOYMENT_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify target AWS account
+        env:
+          EXPECTED_AWS_ACCOUNT_ID: '259851212526'
+        run: |
+          set -euo pipefail
+          actual_account_id="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$actual_account_id" == "$EXPECTED_AWS_ACCOUNT_ID" ]]
+
+      - name: Authenticate Docker to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build immutable images
+        env:
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+          VITE_AUTH_PROVIDER: ${{ vars.VITE_AUTH_PROVIDER }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$VITE_AUTH_PROVIDER" == "pingfederate" ]]
+          short_sha="${GITHUB_SHA:0:12}"
+          image_tag="dev-${short_sha}-${GITHUB_RUN_ATTEMPT}"
+          backend_image="$ECR_REGISTRY/cos-agent/backend:$image_tag"
+          frontend_image="$ECR_REGISTRY/cos-agent/frontend:$image_tag"
+
+          docker build --file backend/Dockerfile --tag "$backend_image" .
+          docker run --rm --entrypoint /venv/bin/python "$backend_image" \
+            -c "import app.main; import gunicorn.app.base; import snowflake.connector"
+          docker build \
+            --file frontend/Dockerfile \
+            --tag "$frontend_image" \
+            --build-arg VITE_API_BASE_URL= \
+            --build-arg VITE_AUTH_PROVIDER="$VITE_AUTH_PROVIDER" \
+            --build-arg VITE_LOCAL_AUTH_BYPASS=false \
+            --build-arg VITE_DEVELOPER_LIVE_REPORT=false \
+            --build-arg VITE_DEVELOPER_SERVICE_ACCOUNT=false \
+            .
+
+          {
+            echo "short_sha=$short_sha"
+            echo "image_tag=$image_tag"
+            echo "backend_image=$backend_image"
+            echo "frontend_image=$frontend_image"
+            echo "ECR_REGISTRY=$ECR_REGISTRY"
+          } >>"$GITHUB_ENV"
+
+      - name: Push images and resolve digests
+        run: |
+          set -euo pipefail
+          docker push "$backend_image" 2>&1 | tee "$RUNNER_TEMP/backend-push.log"
+          backend_digest="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' \
+            "$RUNNER_TEMP/backend-push.log" | tail -n 1)"
+          [[ "$backend_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          backend_ref="$ECR_REGISTRY/cos-agent/backend@$backend_digest"
+
+          docker push "$frontend_image" 2>&1 | tee "$RUNNER_TEMP/frontend-push.log"
+          frontend_digest="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' \
+            "$RUNNER_TEMP/frontend-push.log" | tail -n 1)"
+          [[ "$frontend_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          frontend_ref="$ECR_REGISTRY/cos-agent/frontend@$frontend_digest"
+          {
+            echo "backend_digest=$backend_digest"
+            echo "backend_ref=$backend_ref"
+            echo "frontend_digest=$frontend_digest"
+            echo "frontend_ref=$frontend_ref"
+          } >>"$GITHUB_ENV"
+
+      - name: Enforce ECR HIGH and CRITICAL scan gate
+        run: |
+          set -euo pipefail
+          allowed_findings='CVE-2026-85091'
+          allowlist_expiry='2026-10-31'
+          if [[ "$(date -u +%Y-%m-%d)" > "$allowlist_expiry" ]]; then
+            echo "The vulnerability exception expired on $allowlist_expiry." >&2
+            exit 1
+          fi
+
+          check_scan() {
+            local repository_name="$1"
+            local status=''
+            for _ in $(seq 1 30); do
+              status="$(aws ecr describe-image-scan-findings \
+                --repository-name "$repository_name" \
+                --image-id "imageTag=$image_tag" \
+                --query 'imageScanStatus.status' \
+                --output text 2>/dev/null || true)"
+              if [[ "$status" == 'COMPLETE' ]]; then
+                local findings=()
+                mapfile -t findings < <(aws ecr describe-image-scan-findings \
+                  --repository-name "$repository_name" \
+                  --image-id "imageTag=$image_tag" \
+                  --query "imageScanFindings.findings[?severity=='CRITICAL'||severity=='HIGH'].name" \
+                  --output text | tr '\t' '\n' | sed -e '/^$/d' -e '/^None$/d')
+                local blocking=()
+                for finding in "${findings[@]:-}"; do
+                  [[ -z "$finding" ]] && continue
+                  if [[ " $allowed_findings " != *" $finding "* ]]; then
+                    blocking+=("$finding")
+                  fi
+                done
+                if (( ${#blocking[@]} > 0 )); then
+                  echo "$repository_name has blocking findings: ${blocking[*]}" >&2
+                  return 1
+                fi
+                return 0
+              fi
+              if [[ "$status" == 'FAILED' || "$status" == 'UNSUPPORTED_IMAGE' ]]; then
+                echo "$repository_name scan did not complete: $status" >&2
+                return 1
+              fi
+              sleep 10
+            done
+            echo "$repository_name scan timed out." >&2
+            return 1
+          }
+
+          check_scan cos-agent/backend
+          check_scan cos-agent/frontend
+
+      - name: Create and publish source-free Elastic Beanstalk version
+        id: release
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          bundle_dir="$RUNNER_TEMP/eb-bundle"
+          mkdir -p "$bundle_dir"
+          sed \
+            -e "s|^    image: .*cos-agent/backend.*$|    image: $backend_ref|" \
+            -e "s|^    image: .*cos-agent/frontend.*$|    image: $frontend_ref|" \
+            docker/compose.aws.yml >"$bundle_dir/docker-compose.yml"
+          grep -F "image: $backend_ref" "$bundle_dir/docker-compose.yml" >/dev/null
+          grep -F "image: $frontend_ref" "$bundle_dir/docker-compose.yml" >/dev/null
+          if find "$bundle_dir" -type f \( \
+            -name '*.map' -o -name '.env' -o -name '.env.*' -o \
+            -name '*.pem' -o -name '*.key' -o -name '*.pfx' -o -name '*.token' \
+          \) -print -quit | grep -q .; then
+            echo 'Forbidden file found in release bundle.' >&2
+            exit 1
+          fi
+
+          bundle_zip="$RUNNER_TEMP/cos-agent-dev-${short_sha}.zip"
+          (cd "$bundle_dir" && zip -q "$bundle_zip" docker-compose.yml)
+          bundle_checksum="$(sha256sum "$bundle_zip" | awk '{print $1}')"
+          timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          version_label="cos-agent-dev-${timestamp}-${short_sha}-${GITHUB_RUN_ATTEMPT}"
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          bucket="elasticbeanstalk-${AWS_REGION}-${account_id}"
+          object_key="releases/dev/${version_label}-${bundle_checksum}.zip"
+          aws s3 cp "$bundle_zip" "s3://$bucket/$object_key" --only-show-errors
+          aws elasticbeanstalk create-application-version \
+            --application-name cos-agent \
+            --version-label "$version_label" \
+            --description "target=dev;commit=${GITHUB_SHA};backend=${backend_digest};source=none" \
+            --source-bundle "S3Bucket=$bucket,S3Key=$object_key" \
+            --process >/dev/null
+          for _ in $(seq 1 30); do
+            version_status="$(aws elasticbeanstalk describe-application-versions \
+              --application-name cos-agent \
+              --version-labels "$version_label" \
+              --query 'ApplicationVersions[0].Status' \
+              --output text)"
+            if [[ "$version_status" == 'PROCESSED' ]]; then
+              break
+            fi
+            if [[ "$version_status" == 'FAILED' ]]; then
+              echo "Elastic Beanstalk rejected version $version_label." >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          [[ "$version_status" == 'PROCESSED' ]]
+          echo "version_label=$version_label" >>"$GITHUB_OUTPUT"
+          {
+            echo '## Development release published'
+            echo
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Backend: \`$backend_ref\`"
+            echo "- Frontend: \`$frontend_ref\`"
+            echo "- Bundle SHA-256: \`$bundle_checksum\`"
+            echo "- Elastic Beanstalk version: \`$version_label\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy exact version and verify Elastic Beanstalk health
+    if: github.ref == 'refs/heads/dev'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: dev
+    steps:
+      - name: Configure AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_DEPLOYMENT_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy exact version and verify environment health
+        env:
+          VERSION_LABEL: ${{ needs.publish.outputs.version-label }}
+        run: |
+          set -euo pipefail
+          [[ -n "$VERSION_LABEL" ]]
+          actual_account_id="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$actual_account_id" == '259851212526' ]]
+
+          read -r published_label published_description < <(
+            aws elasticbeanstalk describe-application-versions \
+              --application-name cos-agent \
+              --version-labels "$VERSION_LABEL" \
+              --query 'ApplicationVersions[0].[VersionLabel,Description]' \
+              --output text
+          )
+          [[ "$published_label" == "$VERSION_LABEL" ]]
+          [[ "$published_description" == "target=dev;"* ]]
+          aws elasticbeanstalk update-environment \
+            --environment-name cos-agent-dev \
+            --version-label "$VERSION_LABEL" >/dev/null
+          aws elasticbeanstalk wait environment-updated --environment-names cos-agent-dev
+
+          health=''
+          health_status=''
+          status=''
+          deployed_label=''
+          for _ in $(seq 1 30); do
+            read -r health health_status status deployed_label < <(
+              aws elasticbeanstalk describe-environments \
+                --environment-names cos-agent-dev \
+                --query 'Environments[0].[Health,HealthStatus,Status,VersionLabel]' \
+                --output text
+            )
+            if [[ "$health" == 'Green' && "$health_status" == 'Ok' && \
+                  "$status" == 'Ready' && "$deployed_label" == "$VERSION_LABEL" ]]; then
+              break
+            fi
+            sleep 10
+          done
+          printf 'Observed environment: health=%s health_status=%s status=%s version=%s\n' \
+            "$health" "$health_status" "$status" "$deployed_label"
+          [[ "$health" == 'Green' ]]
+          [[ "$health_status" == 'Ok' ]]
+          [[ "$status" == 'Ready' ]]
+          [[ "$deployed_label" == "$VERSION_LABEL" ]]
+
+          {
+            echo '## Development deployment succeeded'
+            echo
+            echo '- Environment: `cos-agent-dev`'
+            echo "- Version: \`$VERSION_LABEL\`"
+            echo '- Health: `Green/Ok`'
+          } >>"$GITHUB_STEP_SUMMARY"

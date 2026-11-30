@@ -1,0 +1,879 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Environment-specific AWS resources for the Pfizer CoS Agent.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: cos-agent
+    AllowedPattern: '^[a-z][a-z0-9-]{2,31}$'
+  EnvironmentName:
+    Type: String
+    AllowedValues: [dev, qa, prod]
+  Owner:
+    Type: String
+    MinLength: 1
+  CostCenter:
+    Type: String
+    MinLength: 1
+  CmdbId:
+    Type: String
+    MinLength: 1
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  VpcCidr:
+    Type: String
+    AllowedPattern: '^(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
+  InstanceSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  AlbSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  CorporateIngressCidr:
+    Type: String
+    AllowedPattern: '^(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
+  CertificateArn:
+    Type: String
+    AllowedPattern: '^arn:[^:]+:acm:[^:]+:[0-9]{12}:certificate/.+$'
+  KmsKeyArn:
+    Type: String
+    Default: ''
+  PlatformArn:
+    Type: String
+    AllowedPattern: '^arn:[^:]+:elasticbeanstalk:[^:]+::platform/.+$'
+  BeanstalkServiceRoleArn:
+    Type: String
+    AllowedPattern: '^arn:[^:]+:iam::[0-9]{12}:role/.+$'
+  BackendRepositoryArn:
+    Type: String
+    AllowedPattern: '^arn:[^:]+:ecr:[^:]+:[0-9]{12}:repository/.+$'
+  FrontendRepositoryArn:
+    Type: String
+    AllowedPattern: '^arn:[^:]+:ecr:[^:]+:[0-9]{12}:repository/.+$'
+  ExistingInstanceProfileName:
+    Type: String
+    Default: ''
+  ExistingInstanceRoleArn:
+    Type: String
+    Default: ''
+  PermissionsBoundaryArn:
+    Type: String
+    Default: ''
+  SecurityScannerRoleArn:
+    Type: String
+    Default: ''
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t3.medium]
+  MinInstances:
+    Type: Number
+    Default: 1
+    MinValue: 1
+  MaxInstances:
+    Type: Number
+    Default: 1
+    MinValue: 1
+  DeploymentPolicy:
+    Type: String
+    AllowedValues: [AllAtOnce, Immutable]
+  AlbTlsPolicy:
+    Type: String
+    Default: ELBSecurityPolicy-TLS13-1-2-2021-06
+    AllowedValues: [ELBSecurityPolicy-TLS13-1-2-2021-06]
+  ManagedActionsPreferredStartTime:
+    Type: String
+    Default: Sun:10:00
+    AllowedPattern: '^(Mon|Tue|Wed|Thu|Fri|Sat|Sun):([01][0-9]|2[0-3]):[0-5][0-9]$'
+  ProvisionEnvironment:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  InitialApplicationVersionLabel:
+    Type: String
+    Default: NOT_PROVISIONED
+    MinLength: 1
+    MaxLength: 100
+  LogRetentionDays:
+    Type: Number
+    AllowedValues: [30, 90]
+  ApplicationHostname:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9.-]+$'
+  CnamePrefix:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[a-z0-9][a-z0-9-]{2,61}[a-z0-9]$'
+    ConstraintDescription: Use a globally unique lowercase Beanstalk CNAME prefix, or leave empty for an AWS-generated name.
+  HostedZoneId:
+    Type: String
+    Default: ''
+  SnowflakeAccount:
+    Type: String
+    MinLength: 1
+  SnowflakeHost:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9.-]+\.snowflakecomputing\.com$'
+  SnowflakeWarehouse:
+    Type: String
+    MinLength: 1
+  SnowflakeDatabase:
+    Type: String
+    MinLength: 1
+  SnowflakeSchema:
+    Type: String
+    MinLength: 1
+  SnowflakeRole:
+    Type: String
+    MinLength: 1
+  CortexAgentDatabase:
+    Type: String
+    MinLength: 1
+  CortexAgentSchema:
+    Type: String
+    MinLength: 1
+  CortexAgentName:
+    Type: String
+    Default: COS_AGENT
+  CortexAgentVersion:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '^(?![Ll][Ii][Vv][Ee]$).+$'
+    ConstraintDescription: Use a named immutable version or approved alias, never LIVE.
+  ConversationLoggingEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Log UAT conversation turns and feedback to Snowflake, attributed to market scope and never to an NTID.
+  McpEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  McpRequiredScope:
+    Type: String
+    Default: cos.access
+    MinLength: 1
+  McpEntraAudience:
+    Type: String
+    Default: ''
+  McpEntraIssuer:
+    Type: String
+    Default: ''
+  McpEntraJwksUri:
+    Type: String
+    Default: ''
+  McpEntraNtidClaim:
+    Type: String
+    Default: preferred_username
+  AuthProvider:
+    Type: String
+    Default: pingfederate
+    AllowedValues: [pingfederate]
+  PingAuthorizationEndpoint:
+    Type: String
+    AllowedPattern: '^https://.+$'
+  PingTokenEndpoint:
+    Type: String
+    AllowedPattern: '^https://.+$'
+  PingIntrospectionEndpoint:
+    Type: String
+    AllowedPattern: '^https://.+$'
+  PingRevocationEndpoint:
+    Type: String
+    AllowedPattern: '^https://.+$'
+  PingClientId:
+    Type: String
+    MinLength: 1
+  # Must match the redirect URI registered with Dev/PXED exactly: the frontend
+  # origin, not a backend path. The SPA forwards code/state to /api/auth/callback.
+  PingRedirectUri:
+    Type: String
+    AllowedPattern: '^https://.+$'
+  PingScopes:
+    Type: String
+    Default: openid profile email
+  PingNtidClaim:
+    Type: String
+    Default: NTID
+  PingNameClaim:
+    Type: String
+    Default: given_name
+  # Optional: subscribes an email address to the environment's alarm topic.
+  # Leave empty to still create the topic (for a future subscriber) without emailing anyone.
+  AlarmNotificationEmail:
+    Type: String
+    Default: ''
+
+Rules:
+  McpIdentityConfigurationIsRequired:
+    RuleCondition: !Equals [!Ref McpEnabled, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref McpEntraAudience, '']]
+        AssertDescription: MCP requires an approved Entra API audience.
+      - Assert: !Not [!Equals [!Ref McpEntraIssuer, '']]
+        AssertDescription: MCP requires the tenant-specific Entra issuer.
+      - Assert: !Not [!Equals [!Ref McpEntraJwksUri, '']]
+        AssertDescription: MCP requires the tenant-specific signing-key endpoint.
+  ExistingIamInputsAreComplete:
+    RuleCondition: !Not [!Equals [!Ref ExistingInstanceProfileName, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExistingInstanceRoleArn, '']]
+        AssertDescription: ExistingInstanceRoleArn is required with ExistingInstanceProfileName.
+  CreatedIamRoleRequiresBoundary:
+    RuleCondition: !Equals [!Ref ExistingInstanceProfileName, '']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref PermissionsBoundaryArn, '']]
+        AssertDescription: PermissionsBoundaryArn is required when the stack creates the environment IAM role.
+  ScalingRangeIsValid:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref MaxInstances, '0']]
+        AssertDescription: MaxInstances must be at least one.
+  ApplicationVersionIsRequiredWhenProvisioning:
+    Assertions:
+      - Assert: !Or
+          - !Equals [!Ref ProvisionEnvironment, 'false']
+          - !Not [!Equals [!Ref InitialApplicationVersionLabel, 'NOT_PROVISIONED']]
+        AssertDescription: InitialApplicationVersionLabel is required when ProvisionEnvironment is true.
+  EnvironmentConfigurationIsRequiredWhenProvisioning:
+    RuleCondition: !Equals [!Ref ProvisionEnvironment, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CorporateIngressCidr, '192.0.2.0/32']]
+        AssertDescription: Replace the foundation-only corporate ingress sentinel before provisioning the environment.
+      - Assert: !Not [!Equals [!Ref CertificateArn, 'arn:aws:acm:us-east-1:259851212526:certificate/00000000-0000-0000-0000-000000000000']]
+        AssertDescription: Replace the foundation-only certificate sentinel before provisioning the environment.
+      - Assert: !Not [!Equals [!Ref SnowflakeRole, 'NOT_PROVISIONED']]
+        AssertDescription: SnowflakeRole must be approved before provisioning the environment.
+      - Assert: !Not [!Equals [!Ref CortexAgentVersion, 'NOT_PROVISIONED']]
+        AssertDescription: CortexAgentVersion must be immutable and approved before provisioning the environment.
+  # The PingFederate client registration exists for every environment, so this
+  # gate applies to dev as well. The client secret is never a stack parameter;
+  # it is stored in the environment's backend secret.
+  IdentityConfigurationIsRequiredWhenProvisioning:
+    RuleCondition: !Equals [!Ref ProvisionEnvironment, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref PingClientId, 'NOT_PROVISIONED']]
+        AssertDescription: PingClientId must be issued before provisioning the environment.
+      - Assert: !Not [!Equals [!Ref PingAuthorizationEndpoint, 'https://example.invalid/not-provisioned']]
+        AssertDescription: PingAuthorizationEndpoint must be approved before provisioning the environment.
+      - Assert: !Not [!Equals [!Ref PingTokenEndpoint, 'https://example.invalid/not-provisioned']]
+        AssertDescription: PingTokenEndpoint must be approved before provisioning the environment.
+      - Assert: !Not [!Equals [!Ref PingIntrospectionEndpoint, 'https://example.invalid/not-provisioned']]
+        AssertDescription: PingIntrospectionEndpoint must be approved before provisioning the environment.
+      - Assert: !Not [!Equals [!Ref PingRedirectUri, 'https://example.invalid/not-provisioned']]
+        AssertDescription: PingRedirectUri must be the registered frontend origin for this environment.
+
+Conditions:
+  CreateInstanceProfile: !Equals [!Ref ExistingInstanceProfileName, '']
+  UsePermissionsBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, '']]
+  UseKmsKey: !Not [!Equals [!Ref KmsKeyArn, '']]
+  CreateKmsPolicy: !And
+    - !Condition CreateInstanceProfile
+    - !Condition UseKmsKey
+  ProvisionBeanstalkEnvironment: !Equals [!Ref ProvisionEnvironment, 'true']
+  UseCnamePrefix: !Not [!Equals [!Ref CnamePrefix, '']]
+  CreateDnsRecord: !And
+    - !Condition ProvisionBeanstalkEnvironment
+    - !Not [!Equals [!Ref HostedZoneId, '']]
+  AllowSecurityScanner: !Not [!Equals [!Ref SecurityScannerRoleArn, '']]
+  HasAlarmNotificationEmail: !Not [!Equals [!Ref AlarmNotificationEmail, '']]
+
+Resources:
+  BackendLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub '/aws/elasticbeanstalk/${ProjectName}-${EnvironmentName}/backend'
+      RetentionInDays: !Ref LogRetentionDays
+      KmsKeyId: !If [UseKmsKey, !Ref KmsKeyArn, !Ref AWS::NoValue]
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Ref CostCenter
+        - Key: CmdbId
+          Value: !Ref CmdbId
+
+  NginxLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub '/aws/elasticbeanstalk/${ProjectName}-${EnvironmentName}/nginx'
+      RetentionInDays: !Ref LogRetentionDays
+      KmsKeyId: !If [UseKmsKey, !Ref KmsKeyArn, !Ref AWS::NoValue]
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Ref CostCenter
+        - Key: CmdbId
+          Value: !Ref CmdbId
+
+  BackendSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub '${ProjectName}/${EnvironmentName}/backend'
+      Description: !Sub 'Snowflake service-account and PingFederate client credentials for ${ProjectName}-${EnvironmentName}.'
+      KmsKeyId: !If [UseKmsKey, !Ref KmsKeyArn, !Ref AWS::NoValue]
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Ref CostCenter
+        - Key: CmdbId
+          Value: !Ref CmdbId
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Condition: CreateInstanceProfile
+    Properties:
+      RoleName: !Sub 'CUSPFE-${ProjectName}-${EnvironmentName}-ec2-role'
+      PermissionsBoundary: !If
+        - UsePermissionsBoundary
+        - !Ref PermissionsBoundaryArn
+        - !Ref AWS::NoValue
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AWSElasticBeanstalkWebTier
+      Policies:
+        - PolicyName: CosAgentRuntimeAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: EcrAuthorization
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: PullApplicationImages
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource:
+                  - !Ref BackendRepositoryArn
+                  - !Ref FrontendRepositoryArn
+              - Sid: ReadEnvironmentSecret
+                Effect: Allow
+                Action:
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref BackendSecret
+              - Sid: WriteApplicationLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:DescribeLogStreams
+                  - logs:PutLogEvents
+                Resource:
+                  - !Sub '${BackendLogGroup.Arn}:*'
+                  - !Sub '${NginxLogGroup.Arn}:*'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  KmsDecryptPolicy:
+    Type: AWS::IAM::Policy
+    Condition: CreateKmsPolicy
+    Properties:
+      PolicyName: !Sub '${ProjectName}-${EnvironmentName}-kms-decrypt'
+      Roles: [!Ref InstanceRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Ref KmsKeyArn
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Condition: CreateInstanceProfile
+    Properties:
+      InstanceProfileName: !Sub 'CUSPFE-${ProjectName}-${EnvironmentName}-instance-profile'
+      Roles: [!Ref InstanceRole]
+
+  BackendSecretResourcePolicy:
+    Type: AWS::SecretsManager::ResourcePolicy
+    Properties:
+      SecretId: !Ref BackendSecret
+      BlockPublicPolicy: true
+      ResourcePolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowEnvironmentRuntimeRole
+            Effect: Allow
+            Principal:
+              AWS: !If
+                - CreateInstanceProfile
+                - !GetAtt InstanceRole.Arn
+                - !Ref ExistingInstanceRoleArn
+            Action:
+              - secretsmanager:DescribeSecret
+              - secretsmanager:GetSecretValue
+            Resource: '*'
+          - !If
+            - AllowSecurityScanner
+            - Sid: AllowApprovedSecurityScannerMetadata
+              Effect: Allow
+              Principal:
+                AWS: !Ref SecurityScannerRoleArn
+              Action:
+                - secretsmanager:DescribeSecret
+                - secretsmanager:GetResourcePolicy
+                - secretsmanager:ListSecretVersionIds
+              Resource: '*'
+            - !Ref AWS::NoValue
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: ProvisionBeanstalkEnvironment
+    Properties:
+      GroupDescription: !Sub 'Corporate HTTPS ingress for ${ProjectName}-${EnvironmentName}.'
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          DestinationSecurityGroupId: !Ref InstanceSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-${EnvironmentName}-alb'
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: ProvisionBeanstalkEnvironment
+    Properties:
+      GroupDescription: !Sub 'Beanstalk instances for ${ProjectName}-${EnvironmentName}.'
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          # Snowflake's connector checks certificate revocation (OCSP) over plain HTTP; without
+          # this the connector stalls for minutes retrying before its JWT expires.
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-${EnvironmentName}-instance'
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  CorporateToAlbIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: ProvisionBeanstalkEnvironment
+    Properties:
+      GroupId: !Ref AlbSecurityGroup
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      CidrIp: !Ref CorporateIngressCidr
+
+  AlbToInstanceIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: ProvisionBeanstalkEnvironment
+    Properties:
+      GroupId: !Ref InstanceSecurityGroup
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  BeanstalkEnvironment:
+    Type: AWS::ElasticBeanstalk::Environment
+    Condition: ProvisionBeanstalkEnvironment
+    DependsOn:
+      - BackendSecretResourcePolicy
+    Properties:
+      ApplicationName: !Ref ProjectName
+      EnvironmentName: !Sub '${ProjectName}-${EnvironmentName}'
+      CNAMEPrefix: !If [UseCnamePrefix, !Ref CnamePrefix, !Ref 'AWS::NoValue']
+      PlatformArn: !Ref PlatformArn
+      VersionLabel: !Ref InitialApplicationVersionLabel
+      Tier:
+        Name: WebServer
+        Type: Standard
+        Version: '1.0'
+      OptionSettings:
+        - Namespace: aws:elasticbeanstalk:environment
+          OptionName: EnvironmentType
+          Value: LoadBalanced
+        - Namespace: aws:elasticbeanstalk:environment
+          OptionName: LoadBalancerType
+          Value: application
+        - Namespace: aws:elasticbeanstalk:environment
+          OptionName: ServiceRole
+          Value: !Ref BeanstalkServiceRoleArn
+        - Namespace: aws:elasticbeanstalk:healthreporting:system
+          OptionName: SystemType
+          Value: enhanced
+        - Namespace: aws:ec2:vpc
+          OptionName: VPCId
+          Value: !Ref VpcId
+        - Namespace: aws:ec2:vpc
+          OptionName: Subnets
+          Value: !Join [',', !Ref InstanceSubnetIds]
+        - Namespace: aws:ec2:vpc
+          OptionName: ELBSubnets
+          Value: !Join [',', !Ref AlbSubnetIds]
+        - Namespace: aws:ec2:vpc
+          OptionName: ELBScheme
+          Value: internal
+        - Namespace: aws:autoscaling:asg
+          OptionName: MinSize
+          Value: !Ref MinInstances
+        - Namespace: aws:autoscaling:asg
+          OptionName: MaxSize
+          Value: !Ref MaxInstances
+        - Namespace: aws:autoscaling:launchconfiguration
+          OptionName: IamInstanceProfile
+          Value: !If
+            - CreateInstanceProfile
+            - !Ref InstanceProfile
+            - !Ref ExistingInstanceProfileName
+        - Namespace: aws:autoscaling:launchconfiguration
+          OptionName: InstanceType
+          Value: !Ref InstanceType
+        - Namespace: aws:autoscaling:launchconfiguration
+          OptionName: SecurityGroups
+          Value: !Ref InstanceSecurityGroup
+        - Namespace: aws:autoscaling:launchconfiguration
+          # Without this, EB additionally creates and attaches its own default instance security group.
+          OptionName: DisableDefaultEC2SecurityGroup
+          Value: 'true'
+        - Namespace: aws:autoscaling:launchconfiguration
+          OptionName: RootVolumeType
+          Value: gp3
+        - Namespace: aws:autoscaling:launchconfiguration
+          OptionName: RootVolumeSize
+          Value: '20'
+        - Namespace: aws:autoscaling:launchconfiguration
+          OptionName: DisableIMDSv1
+          Value: 'true'
+        - Namespace: aws:elbv2:loadbalancer
+          OptionName: SecurityGroups
+          Value: !Ref AlbSecurityGroup
+        - Namespace: aws:elbv2:loadbalancer
+          # Without this, EB additionally creates its own load balancer security group open to 0.0.0.0/0.
+          OptionName: ManagedSecurityGroup
+          Value: !Ref AlbSecurityGroup
+        - Namespace: aws:elbv2:loadbalancer
+          OptionName: IdleTimeout
+          Value: '120'
+        - Namespace: aws:elbv2:listener:default
+          OptionName: ListenerEnabled
+          Value: 'false'
+        - Namespace: aws:elbv2:listener:443
+          OptionName: ListenerEnabled
+          Value: 'true'
+        - Namespace: aws:elbv2:listener:443
+          OptionName: Protocol
+          Value: HTTPS
+        - Namespace: aws:elbv2:listener:443
+          OptionName: SSLCertificateArns
+          Value: !Ref CertificateArn
+        - Namespace: aws:elbv2:listener:443
+          OptionName: SSLPolicy
+          Value: !Ref AlbTlsPolicy
+        - Namespace: aws:elasticbeanstalk:managedactions
+          OptionName: ManagedActionsEnabled
+          Value: 'true'
+        - Namespace: aws:elasticbeanstalk:managedactions
+          OptionName: PreferredStartTime
+          Value: !Ref ManagedActionsPreferredStartTime
+        - Namespace: aws:elasticbeanstalk:managedactions
+          OptionName: ServiceRoleForManagedUpdates
+          Value: !Ref BeanstalkServiceRoleArn
+        - Namespace: aws:elasticbeanstalk:managedactions:platformupdate
+          OptionName: UpdateLevel
+          Value: minor
+        - Namespace: aws:elasticbeanstalk:managedactions:platformupdate
+          OptionName: InstanceRefreshEnabled
+          Value: 'true'
+        - Namespace: aws:elasticbeanstalk:environment:proxy
+          OptionName: ProxyServer
+          Value: none
+        - Namespace: aws:elasticbeanstalk:environment:process:default
+          OptionName: Port
+          Value: '80'
+        - Namespace: aws:elasticbeanstalk:environment:process:default
+          OptionName: Protocol
+          Value: HTTP
+        - Namespace: aws:elasticbeanstalk:environment:process:default
+          OptionName: HealthCheckPath
+          Value: /health
+        - Namespace: aws:elasticbeanstalk:environment:process:default
+          OptionName: MatcherHTTPCode
+          Value: '200'
+        - Namespace: aws:elasticbeanstalk:command
+          OptionName: DeploymentPolicy
+          Value: !Ref DeploymentPolicy
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: AWS_REGION
+          Value: !Ref AWS::Region
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SECRETS_PREFIX
+          Value: !Sub '${ProjectName}/${EnvironmentName}'
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: BACKEND_LOG_GROUP
+          Value: !Ref BackendLogGroup
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: NGINX_LOG_GROUP
+          Value: !Ref NginxLogGroup
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: BACKEND_PORT
+          Value: '8000'
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: CORS_ORIGINS
+          Value: !Sub '["https://${ApplicationHostname}"]'
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SNOWFLAKE_AUTH_MODE
+          Value: key_pair
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SNOWFLAKE_ACCOUNT
+          Value: !Ref SnowflakeAccount
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SNOWFLAKE_HOST
+          Value: !Ref SnowflakeHost
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SNOWFLAKE_WAREHOUSE
+          Value: !Ref SnowflakeWarehouse
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SNOWFLAKE_DATABASE
+          Value: !Ref SnowflakeDatabase
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SNOWFLAKE_SCHEMA
+          Value: !Ref SnowflakeSchema
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SNOWFLAKE_ROLE
+          Value: !Ref SnowflakeRole
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: CORTEX_AGENT_DATABASE
+          Value: !Ref CortexAgentDatabase
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: CORTEX_AGENT_SCHEMA
+          Value: !Ref CortexAgentSchema
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: CORTEX_AGENT_NAME
+          Value: !Ref CortexAgentName
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: CORTEX_AGENT_VERSION
+          Value: !Ref CortexAgentVersion
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: CONVERSATION_LOGGING_ENABLED
+          Value: !Ref ConversationLoggingEnabled
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: MCP_ENABLED
+          Value: !Ref McpEnabled
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: MCP_PUBLIC_URL
+          Value: !Sub 'https://${ApplicationHostname}/api/mcp/'
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: MCP_REQUIRED_SCOPE
+          Value: !Ref McpRequiredScope
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: ENTRA_AUDIENCE
+          Value: !Ref McpEntraAudience
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: ENTRA_ISSUER
+          Value: !Ref McpEntraIssuer
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: ENTRA_JWKS_URI
+          Value: !Ref McpEntraJwksUri
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: ENTRA_NTID_CLAIM
+          Value: !Ref McpEntraNtidClaim
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: AUTH_PROVIDER
+          Value: !Ref AuthProvider
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_AUTHORIZATION_ENDPOINT
+          Value: !Ref PingAuthorizationEndpoint
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_TOKEN_ENDPOINT
+          Value: !Ref PingTokenEndpoint
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_INTROSPECTION_ENDPOINT
+          Value: !Ref PingIntrospectionEndpoint
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_REVOCATION_ENDPOINT
+          Value: !Ref PingRevocationEndpoint
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_CLIENT_ID
+          Value: !Ref PingClientId
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_REDIRECT_URI
+          Value: !Ref PingRedirectUri
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_SCOPES
+          Value: !Ref PingScopes
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_NTID_CLAIM
+          Value: !Ref PingNtidClaim
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: PING_NAME_CLAIM
+          Value: !Ref PingNameClaim
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: FRONTEND_POST_LOGIN_REDIRECT
+          Value: !Sub 'https://${ApplicationHostname}/'
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: SESSION_COOKIE_SECURE
+          Value: 'true'
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: DEVELOPER_LIVE_REPORT_ENABLED
+          Value: 'false'
+        - Namespace: aws:elasticbeanstalk:application:environment
+          OptionName: DEVELOPER_SERVICE_ACCOUNT_ENABLED
+          Value: 'false'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Ref CostCenter
+        - Key: CmdbId
+          Value: !Ref CmdbId
+
+  DnsRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: CreateDnsRecord
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref ApplicationHostname
+      Type: CNAME
+      TTL: '60'
+      ResourceRecords:
+        - !GetAtt BeanstalkEnvironment.EndpointURL
+
+  AlarmNotificationTopic:
+    Type: AWS::SNS::Topic
+    Condition: ProvisionBeanstalkEnvironment
+    Properties:
+      TopicName: !Sub '${ProjectName}-${EnvironmentName}-alarms'
+      KmsMasterKeyId: !If [UseKmsKey, !Ref KmsKeyArn, !Ref AWS::NoValue]
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  AlarmNotificationSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmNotificationEmail
+    Properties:
+      TopicArn: !Ref AlarmNotificationTopic
+      Protocol: email
+      Endpoint: !Ref AlarmNotificationEmail
+
+  # Elastic Beanstalk enhanced health (already enabled above) publishes this composite
+  # metric to CloudWatch automatically; no extra configuration is required for it to exist.
+  EnvironmentHealthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: ProvisionBeanstalkEnvironment
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${EnvironmentName}-environment-health'
+      AlarmDescription: !Sub 'Elastic Beanstalk reports ${ProjectName}-${EnvironmentName} as Degraded or worse.'
+      Namespace: AWS/ElasticBeanstalk
+      MetricName: EnvironmentHealth
+      Dimensions:
+        - Name: EnvironmentName
+          Value: !Sub '${ProjectName}-${EnvironmentName}'
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 15
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+      OKActions:
+        - !Ref AlarmNotificationTopic
+
+  ApplicationServerErrorRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: ProvisionBeanstalkEnvironment
+    Properties:
+      AlarmName: !Sub '${ProjectName}-${EnvironmentName}-5xx-rate'
+      AlarmDescription: !Sub 'More than 10 HTTP 5xx application responses in 5 minutes on ${ProjectName}-${EnvironmentName}.'
+      Namespace: AWS/ElasticBeanstalk
+      MetricName: ApplicationRequests5xx
+      Dimensions:
+        - Name: EnvironmentName
+          Value: !Sub '${ProjectName}-${EnvironmentName}'
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+      OKActions:
+        - !Ref AlarmNotificationTopic
+
+Outputs:
+  EnvironmentName:
+    Condition: ProvisionBeanstalkEnvironment
+    Value: !Ref BeanstalkEnvironment
+  EnvironmentEndpoint:
+    Condition: ProvisionBeanstalkEnvironment
+    Value: !GetAtt BeanstalkEnvironment.EndpointURL
+  BackendSecretArn:
+    Value: !Ref BackendSecret
+  BackendLogGroupName:
+    Value: !Ref BackendLogGroup
+  NginxLogGroupName:
+    Value: !Ref NginxLogGroup
+  AlbSecurityGroupId:
+    Condition: ProvisionBeanstalkEnvironment
+    Value: !Ref AlbSecurityGroup
+  InstanceSecurityGroupId:
+    Condition: ProvisionBeanstalkEnvironment
+    Value: !Ref InstanceSecurityGroup
+  AlarmNotificationTopicArn:
+    Condition: ProvisionBeanstalkEnvironment
+    Value: !Ref AlarmNotificationTopic

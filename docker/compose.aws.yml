@@ -1,0 +1,74 @@
+services:
+  backend:
+    image: ${AWS_ACCOUNT_ID:?Set AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION:-us-east-1}.amazonaws.com/cos-agent/backend:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      SECRETS_PREFIX: ${SECRETS_PREFIX:?Set SECRETS_PREFIX}
+      BACKEND_PORT: "8000"
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS}
+      SNOWFLAKE_ACCOUNT: ${SNOWFLAKE_ACCOUNT:?Set SNOWFLAKE_ACCOUNT}
+      SNOWFLAKE_HOST: ${SNOWFLAKE_HOST:?Set SNOWFLAKE_HOST}
+      SNOWFLAKE_WAREHOUSE: ${SNOWFLAKE_WAREHOUSE:?Set SNOWFLAKE_WAREHOUSE}
+      SNOWFLAKE_DATABASE: ${SNOWFLAKE_DATABASE:?Set SNOWFLAKE_DATABASE}
+      SNOWFLAKE_SCHEMA: ${SNOWFLAKE_SCHEMA:?Set SNOWFLAKE_SCHEMA}
+      SNOWFLAKE_ROLE: ${SNOWFLAKE_ROLE:?Set SNOWFLAKE_ROLE}
+      SNOWFLAKE_AUTH_MODE: key_pair
+      CORTEX_AGENT_DATABASE: ${CORTEX_AGENT_DATABASE:?Set CORTEX_AGENT_DATABASE}
+      CORTEX_AGENT_SCHEMA: ${CORTEX_AGENT_SCHEMA:?Set CORTEX_AGENT_SCHEMA}
+      CORTEX_AGENT_NAME: ${CORTEX_AGENT_NAME:-COS_AGENT}
+      CORTEX_AGENT_VERSION: ${CORTEX_AGENT_VERSION:?Set an immutable CORTEX_AGENT_VERSION}
+      CONVERSATION_LOGGING_ENABLED: ${CONVERSATION_LOGGING_ENABLED:-false}
+      MCP_ENABLED: ${MCP_ENABLED:-false}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
+      MCP_REQUIRED_SCOPE: ${MCP_REQUIRED_SCOPE:-cos.access}
+      ENTRA_AUDIENCE: ${ENTRA_AUDIENCE:-}
+      ENTRA_ISSUER: ${ENTRA_ISSUER:-}
+      ENTRA_JWKS_URI: ${ENTRA_JWKS_URI:-}
+      ENTRA_NTID_CLAIM: ${ENTRA_NTID_CLAIM:-preferred_username}
+      AUTH_PROVIDER: ${AUTH_PROVIDER:?Set AUTH_PROVIDER}
+      PING_AUTHORIZATION_ENDPOINT: ${PING_AUTHORIZATION_ENDPOINT:?Set PING_AUTHORIZATION_ENDPOINT}
+      PING_TOKEN_ENDPOINT: ${PING_TOKEN_ENDPOINT:?Set PING_TOKEN_ENDPOINT}
+      PING_INTROSPECTION_ENDPOINT: ${PING_INTROSPECTION_ENDPOINT:?Set PING_INTROSPECTION_ENDPOINT}
+      PING_REVOCATION_ENDPOINT: ${PING_REVOCATION_ENDPOINT:-}
+      PING_CLIENT_ID: ${PING_CLIENT_ID:?Set PING_CLIENT_ID}
+      # PING_CLIENT_SECRET is never an environment property; it is read from Secrets Manager.
+      PING_REDIRECT_URI: ${PING_REDIRECT_URI:?Set PING_REDIRECT_URI}
+      PING_SCOPES: ${PING_SCOPES:?Set PING_SCOPES}
+      PING_NTID_CLAIM: ${PING_NTID_CLAIM:?Set PING_NTID_CLAIM}
+      PING_NAME_CLAIM: ${PING_NAME_CLAIM:?Set PING_NAME_CLAIM}
+      FRONTEND_POST_LOGIN_REDIRECT: ${FRONTEND_POST_LOGIN_REDIRECT:?Set FRONTEND_POST_LOGIN_REDIRECT}
+      SESSION_COOKIE_SECURE: "true"
+      DEVELOPER_LIVE_REPORT_ENABLED: "false"
+      DEVELOPER_SERVICE_ACCOUNT_ENABLED: "false"
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-group: ${BACKEND_LOG_GROUP:?Set BACKEND_LOG_GROUP}
+        awslogs-create-group: "false"
+        tag: "backend-{{.ID}}"
+    restart: unless-stopped
+
+  frontend:
+    image: ${AWS_ACCOUNT_ID:?Set AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION:-us-east-1}.amazonaws.com/cos-agent/frontend:${IMAGE_TAG:?Set IMAGE_TAG}
+    ports:
+      - "80:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-group: ${NGINX_LOG_GROUP:?Set NGINX_LOG_GROUP}
+        awslogs-create-group: "false"
+        tag: "nginx-{{.ID}}"
+    restart: unless-stopped

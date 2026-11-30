@@ -1,0 +1,811 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Elastic Beanstalk and optional GitHub deployment role bootstrap for the Pfizer CoS Agent.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: cos-agent
+    AllowedPattern: '^[a-z][a-z0-9-]{2,31}$'
+  GitHubOrganization:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9_.-]+$'
+  GitHubRepository:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9_.-]+$'
+  QaGitHubEnvironment:
+    Type: String
+    Default: qa
+    AllowedPattern: '^[A-Za-z0-9_.-]+$'
+  ProductionGitHubEnvironment:
+    Type: String
+    Default: production
+    AllowedPattern: '^[A-Za-z0-9_.-]+$'
+  DevGitHubEnvironment:
+    Type: String
+    Default: dev
+    AllowedPattern: '^[A-Za-z0-9_.-]+$'
+  ExistingGitHubOidcProviderArn:
+    Type: String
+    Default: NONE
+    AllowedPattern: '^NONE$|^arn:[^:]+:iam::[0-9]{12}:oidc-provider/token\.actions\.githubusercontent\.com$'
+    ConstraintDescription: Use NONE for manual deployment or the centrally provisioned GitHub Actions OIDC provider ARN.
+  ProvisionGitHubDeploymentRoles:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Create GitHub deployment roles only after the central OIDC provider exists.
+  ProvisionDevGitHubDeploymentRole:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Create the narrowly scoped Dev application deployment role after the GitHub OIDC provider exists.
+  PermissionsBoundaryArn:
+    Type: String
+    MinLength: 20
+    AllowedPattern: '^arn:[^:]+:iam::[0-9]{12}:policy/.+$'
+  QaHostedZoneId:
+    Type: String
+    Default: NONE
+    AllowedPattern: '^$|^NONE$|^[A-Z0-9]+$'
+    Description: QA hosted zone ID, or NONE/empty when DNS is centrally managed.
+  ProductionHostedZoneId:
+    Type: String
+    Default: NONE
+    AllowedPattern: '^$|^NONE$|^[A-Z0-9]+$'
+    Description: Production hosted zone ID, or NONE/empty when DNS is centrally managed.
+  CreateElasticBeanstalkServiceLinkedRole:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Create the Elastic Beanstalk service-linked role when it does not already exist.
+  CreateAutoScalingServiceLinkedRole:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Create the Auto Scaling service-linked role when it does not already exist.
+  Owner:
+    Type: String
+    MinLength: 1
+  CostCenter:
+    Type: String
+    MinLength: 1
+  CmdbId:
+    Type: String
+    MinLength: 1
+
+Rules:
+  GitHubOidcProviderIsRequiredForDeploymentRoles:
+    RuleCondition: !Equals [!Ref ProvisionGitHubDeploymentRoles, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExistingGitHubOidcProviderArn, NONE]]
+        AssertDescription: ExistingGitHubOidcProviderArn is required when ProvisionGitHubDeploymentRoles is true.
+  GitHubOidcProviderIsRequiredForDevDeploymentRole:
+    RuleCondition: !Equals [!Ref ProvisionDevGitHubDeploymentRole, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExistingGitHubOidcProviderArn, NONE]]
+        AssertDescription: ExistingGitHubOidcProviderArn is required when ProvisionDevGitHubDeploymentRole is true.
+
+Conditions:
+  CreateGitHubDeploymentRoles: !Equals [!Ref ProvisionGitHubDeploymentRoles, 'true']
+  CreateDevGitHubDeploymentRole: !Equals [!Ref ProvisionDevGitHubDeploymentRole, 'true']
+  UseQaHostedZone: !And
+    - !Not [!Equals [!Ref QaHostedZoneId, '']]
+    - !Not [!Equals [!Ref QaHostedZoneId, NONE]]
+  UseProductionHostedZone: !And
+    - !Not [!Equals [!Ref ProductionHostedZoneId, '']]
+    - !Not [!Equals [!Ref ProductionHostedZoneId, NONE]]
+  CreateElasticBeanstalkServiceLinkedRole: !Equals [!Ref CreateElasticBeanstalkServiceLinkedRole, 'true']
+  CreateAutoScalingServiceLinkedRole: !Equals [!Ref CreateAutoScalingServiceLinkedRole, 'true']
+
+Resources:
+  BeanstalkServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'CUSPFE-${ProjectName}-elastic-beanstalk-service-role'
+      PermissionsBoundary: !Ref PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: elasticbeanstalk.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSElasticBeanstalkEnhancedHealth'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AWSElasticBeanstalkManagedUpdatesCustomerRolePolicy'
+      Policies:
+        - PolicyName: DevelopmentExtensionCacheVersionListing
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucketVersions
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - !Sub 'resources/_runtime/_embedded_extensions/${ProjectName}/*'
+                      - !Sub 'resources/environments/*/_runtime/_embedded_extensions/${ProjectName}/*'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Ref CostCenter
+        - Key: CmdbId
+          Value: !Ref CmdbId
+
+  ElasticBeanstalkServiceLinkedRole:
+    Type: AWS::IAM::ServiceLinkedRole
+    Condition: CreateElasticBeanstalkServiceLinkedRole
+    Properties:
+      AWSServiceName: elasticbeanstalk.amazonaws.com
+      Description: Service-linked role for Elastic Beanstalk.
+
+  AutoScalingServiceLinkedRole:
+    Type: AWS::IAM::ServiceLinkedRole
+    Condition: CreateAutoScalingServiceLinkedRole
+    Properties:
+      AWSServiceName: autoscaling.amazonaws.com
+      Description: Service-linked role for Auto Scaling.
+
+  QaGitHubDeploymentRole:
+    Type: AWS::IAM::Role
+    Condition: CreateGitHubDeploymentRoles
+    Properties:
+      RoleName: !Sub 'CUSPFE-${ProjectName}-qa-github-deployment-role'
+      PermissionsBoundary: !Ref PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref ExistingGitHubOidcProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrganization}/${GitHubRepository}:environment:${QaGitHubEnvironment}'
+      Policies:
+        - PolicyName: CloudFormationChangeSets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ValidateTemplates
+                Effect: Allow
+                Action: cloudformation:ValidateTemplate
+                Resource: '*'
+              - Sid: ManageApplicationStacks
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DetectStackDrift
+                  - cloudformation:DescribeStackDriftDetectionStatus
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListStackResources
+                  - cloudformation:SetStackPolicy
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-shared/*'
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-qa/*'
+        - PolicyName: ApplicationInfrastructure
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ManageApplicationRepositories
+                Effect: Allow
+                Action:
+                  - ecr:CreateRepository
+                  - ecr:DeleteLifecyclePolicy
+                  - ecr:DeleteRepository
+                  - ecr:DescribeRepositories
+                  - ecr:GetLifecyclePolicy
+                  - ecr:ListTagsForResource
+                  - ecr:PutImageScanningConfiguration
+                  - ecr:PutImageTagMutability
+                  - ecr:PutLifecyclePolicy
+                  - ecr:TagResource
+                  - ecr:UntagResource
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ProjectName}/*'
+              - Sid: ManageApplicationBeanstalkResources
+                Effect: Allow
+                Action:
+                  - elasticbeanstalk:CreateApplication
+                  - elasticbeanstalk:CreateEnvironment
+                  - elasticbeanstalk:DeleteApplication
+                  - elasticbeanstalk:DeleteEnvironmentConfiguration
+                  - elasticbeanstalk:DescribeApplications
+                  - elasticbeanstalk:DescribeConfigurationOptions
+                  - elasticbeanstalk:DescribeConfigurationSettings
+                  - elasticbeanstalk:DescribeEnvironments
+                  - elasticbeanstalk:DescribeEvents
+                  - elasticbeanstalk:ListTagsForResource
+                  - elasticbeanstalk:RequestEnvironmentInfo
+                  - elasticbeanstalk:RestartAppServer
+                  - elasticbeanstalk:RetrieveEnvironmentInfo
+                  - elasticbeanstalk:TerminateEnvironment
+                  - elasticbeanstalk:UpdateApplication
+                  - elasticbeanstalk:UpdateEnvironment
+                  - elasticbeanstalk:UpdateTagsForResource
+                  - elasticbeanstalk:ValidateConfigurationSettings
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:application/${ProjectName}'
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/${ProjectName}/${ProjectName}-qa'
+              - Sid: ManageEnvironmentIam
+                Effect: Allow
+                Action:
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                  - iam:PutRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateAssumeRolePolicy
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CUSPFE-${ProjectName}-qa-ec2-role'
+              - Sid: CreateBoundedQaEnvironmentRole
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:PutRolePermissionsBoundary
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CUSPFE-${ProjectName}-qa-ec2-role'
+                Condition:
+                  ArnEquals:
+                    iam:PermissionsBoundary: !Ref PermissionsBoundaryArn
+              - Sid: AttachQaWebTierPolicy
+                Effect: Allow
+                Action: iam:AttachRolePolicy
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CUSPFE-${ProjectName}-qa-ec2-role'
+                Condition:
+                  ArnEquals:
+                    iam:PolicyARN: !Sub 'arn:${AWS::Partition}:iam::aws:policy/AWSElasticBeanstalkWebTier'
+              - Sid: ManageEnvironmentInstanceProfiles
+                Effect: Allow
+                Action:
+                  - iam:AddRoleToInstanceProfile
+                  - iam:CreateInstanceProfile
+                  - iam:DeleteInstanceProfile
+                  - iam:GetInstanceProfile
+                  - iam:RemoveRoleFromInstanceProfile
+                  - iam:TagInstanceProfile
+                  - iam:UntagInstanceProfile
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/CUSPFE-${ProjectName}-qa-instance-profile'
+              - Sid: PassApplicationRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !GetAtt BeanstalkServiceRole.Arn
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CUSPFE-${ProjectName}-qa-ec2-role'
+                Condition:
+                  StringEquals:
+                    iam:PassedToService:
+                      - ec2.amazonaws.com
+                      - elasticbeanstalk.amazonaws.com
+              - Sid: DescribeEnvironmentSupportingResources
+                Effect: Allow
+                Action:
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeVpcs
+                  - logs:DescribeLogGroups
+                Resource: '*'
+              - Sid: CreateTaggedQaSecurityGroups
+                Effect: Allow
+                Action: ec2:CreateSecurityGroup
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/Project: !Ref ProjectName
+                    aws:RequestTag/Environment: qa
+              - Sid: ManageQaSecurityGroups
+                Effect: Allow
+                Action:
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:CreateTags
+                  - ec2:DeleteSecurityGroup
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupIngress
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    ec2:ResourceTag/Project: !Ref ProjectName
+                    ec2:ResourceTag/Environment: qa
+              - Sid: ManageQaLogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:ListTagsForResource
+                  - logs:PutRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/elasticbeanstalk/${ProjectName}-qa/*'
+              - Sid: CreateTaggedQaBackendSecret
+                Effect: Allow
+                Action: secretsmanager:CreateSecret
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    secretsmanager:Name: !Sub '${ProjectName}/qa/backend'
+                    aws:RequestTag/Project: !Ref ProjectName
+                    aws:RequestTag/Environment: qa
+              - Sid: ManageQaBackendSecretContainer
+                Effect: Allow
+                Action:
+                  - secretsmanager:DeleteResourcePolicy
+                  - secretsmanager:DeleteSecret
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetResourcePolicy
+                  - secretsmanager:PutResourcePolicy
+                  - secretsmanager:TagResource
+                  - secretsmanager:UntagResource
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}/qa/backend-*'
+              - !If
+                - UseQaHostedZone
+                - Sid: ManageQaDelegatedDnsRecords
+                  Effect: Allow
+                  Action:
+                    - route53:ChangeResourceRecordSets
+                    - route53:GetHostedZone
+                    - route53:ListResourceRecordSets
+                  Resource: !Sub 'arn:${AWS::Partition}:route53:::hostedzone/${QaHostedZoneId}'
+                - !Ref AWS::NoValue
+              - Sid: ReadRoute53ChangeStatus
+                Effect: Allow
+                Action: route53:GetChange
+                Resource: !Sub 'arn:${AWS::Partition}:route53:::change/*'
+        - PolicyName: ReleasePublication
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AuthenticateToEcr
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: PublishImages
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:CompleteLayerUpload
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ProjectName}/*'
+              - Sid: PublishBeanstalkVersions
+                Effect: Allow
+                Action:
+                  - elasticbeanstalk:CreateApplicationVersion
+                  - elasticbeanstalk:DescribeApplicationVersions
+                  - elasticbeanstalk:DescribeEnvironments
+                  - elasticbeanstalk:DescribeEvents
+                  - elasticbeanstalk:UpdateEnvironment
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:application/${ProjectName}'
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:applicationversion/${ProjectName}/*'
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/${ProjectName}/${ProjectName}-qa'
+              - Sid: UseBeanstalkDeploymentBucket
+                Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+              - Sid: ListQaBeanstalkBundles
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+                Condition:
+                  StringLike:
+                    s3:prefix: releases/qa/*
+              - Sid: PublishQaBeanstalkBundles
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/releases/qa/*'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Ref CostCenter
+        - Key: CmdbId
+          Value: !Ref CmdbId
+
+  ProductionGitHubDeploymentRole:
+    Type: AWS::IAM::Role
+    Condition: CreateGitHubDeploymentRoles
+    Properties:
+      RoleName: !Sub 'CUSPFE-${ProjectName}-prod-github-deployment-role'
+      PermissionsBoundary: !Ref PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref ExistingGitHubOidcProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrganization}/${GitHubRepository}:environment:${ProductionGitHubEnvironment}'
+      Policies:
+        - PolicyName: CloudFormationChangeSets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ValidateTemplates
+                Effect: Allow
+                Action: cloudformation:ValidateTemplate
+                Resource: '*'
+              - Sid: ManageProductionStack
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DetectStackDrift
+                  - cloudformation:DescribeStackDriftDetectionStatus
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListStackResources
+                  - cloudformation:SetStackPolicy
+                  - cloudformation:UpdateTerminationProtection
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-prod/*'
+        - PolicyName: ProductionInfrastructure
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ManageProductionBeanstalkEnvironment
+                Effect: Allow
+                Action:
+                  - elasticbeanstalk:CreateEnvironment
+                  - elasticbeanstalk:DeleteEnvironmentConfiguration
+                  - elasticbeanstalk:DescribeApplications
+                  - elasticbeanstalk:DescribeConfigurationOptions
+                  - elasticbeanstalk:DescribeConfigurationSettings
+                  - elasticbeanstalk:DescribeEnvironments
+                  - elasticbeanstalk:DescribeEvents
+                  - elasticbeanstalk:ListTagsForResource
+                  - elasticbeanstalk:RequestEnvironmentInfo
+                  - elasticbeanstalk:RestartAppServer
+                  - elasticbeanstalk:RetrieveEnvironmentInfo
+                  - elasticbeanstalk:TerminateEnvironment
+                  - elasticbeanstalk:UpdateEnvironment
+                  - elasticbeanstalk:UpdateTagsForResource
+                  - elasticbeanstalk:ValidateConfigurationSettings
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:application/${ProjectName}'
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/${ProjectName}/${ProjectName}-prod'
+              - Sid: ManageProductionIam
+                Effect: Allow
+                Action:
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                  - iam:PutRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateAssumeRolePolicy
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CUSPFE-${ProjectName}-prod-ec2-role'
+              - Sid: CreateBoundedProductionEnvironmentRole
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:PutRolePermissionsBoundary
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CUSPFE-${ProjectName}-prod-ec2-role'
+                Condition:
+                  ArnEquals:
+                    iam:PermissionsBoundary: !Ref PermissionsBoundaryArn
+              - Sid: AttachProductionWebTierPolicy
+                Effect: Allow
+                Action: iam:AttachRolePolicy
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CUSPFE-${ProjectName}-prod-ec2-role'
+                Condition:
+                  ArnEquals:
+                    iam:PolicyARN: !Sub 'arn:${AWS::Partition}:iam::aws:policy/AWSElasticBeanstalkWebTier'
+              - Sid: ManageProductionInstanceProfile
+                Effect: Allow
+                Action:
+                  - iam:AddRoleToInstanceProfile
+                  - iam:CreateInstanceProfile
+                  - iam:DeleteInstanceProfile
+                  - iam:GetInstanceProfile
+                  - iam:RemoveRoleFromInstanceProfile
+                  - iam:TagInstanceProfile
+                  - iam:UntagInstanceProfile
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/CUSPFE-${ProjectName}-prod-instance-profile'
+              - Sid: PassProductionApplicationRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !GetAtt BeanstalkServiceRole.Arn
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CUSPFE-${ProjectName}-prod-ec2-role'
+                Condition:
+                  StringEquals:
+                    iam:PassedToService:
+                      - ec2.amazonaws.com
+                      - elasticbeanstalk.amazonaws.com
+              - Sid: DescribeProductionSupportingResources
+                Effect: Allow
+                Action:
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeVpcs
+                  - logs:DescribeLogGroups
+                Resource: '*'
+              - Sid: CreateTaggedProductionSecurityGroups
+                Effect: Allow
+                Action: ec2:CreateSecurityGroup
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/Project: !Ref ProjectName
+                    aws:RequestTag/Environment: prod
+              - Sid: ManageProductionSecurityGroups
+                Effect: Allow
+                Action:
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:CreateTags
+                  - ec2:DeleteSecurityGroup
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupIngress
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    ec2:ResourceTag/Project: !Ref ProjectName
+                    ec2:ResourceTag/Environment: prod
+              - Sid: ManageProductionLogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:ListTagsForResource
+                  - logs:PutRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/elasticbeanstalk/${ProjectName}-prod/*'
+              - Sid: CreateTaggedProductionBackendSecret
+                Effect: Allow
+                Action: secretsmanager:CreateSecret
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    secretsmanager:Name: !Sub '${ProjectName}/prod/backend'
+                    aws:RequestTag/Project: !Ref ProjectName
+                    aws:RequestTag/Environment: prod
+              - Sid: ManageProductionBackendSecretContainer
+                Effect: Allow
+                Action:
+                  - secretsmanager:DeleteResourcePolicy
+                  - secretsmanager:DeleteSecret
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetResourcePolicy
+                  - secretsmanager:PutResourcePolicy
+                  - secretsmanager:TagResource
+                  - secretsmanager:UntagResource
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}/prod/backend-*'
+              - !If
+                - UseProductionHostedZone
+                - Sid: ManageProductionDelegatedDnsRecords
+                  Effect: Allow
+                  Action:
+                    - route53:ChangeResourceRecordSets
+                    - route53:GetHostedZone
+                    - route53:ListResourceRecordSets
+                  Resource: !Sub 'arn:${AWS::Partition}:route53:::hostedzone/${ProductionHostedZoneId}'
+                - !Ref AWS::NoValue
+              - Sid: ReadRoute53ChangeStatus
+                Effect: Allow
+                Action: route53:GetChange
+                Resource: !Sub 'arn:${AWS::Partition}:route53:::change/*'
+        - PolicyName: ReleasePublication
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AuthenticateToEcr
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: PublishImages
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:CompleteLayerUpload
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ProjectName}/frontend'
+              - Sid: PublishProductionBeanstalkVersions
+                Effect: Allow
+                Action:
+                  - elasticbeanstalk:CreateApplicationVersion
+                  - elasticbeanstalk:DescribeApplicationVersions
+                  - elasticbeanstalk:DescribeEnvironments
+                  - elasticbeanstalk:DescribeEvents
+                  - elasticbeanstalk:UpdateEnvironment
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:application/${ProjectName}'
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:applicationversion/${ProjectName}/*'
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/${ProjectName}/${ProjectName}-prod'
+              - Sid: UseBeanstalkDeploymentBucket
+                Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+              - Sid: ListPromotionBeanstalkBundles
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - releases/qa/*
+                      - releases/production/*
+              - Sid: ReadQaBeanstalkBundles
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/releases/qa/*'
+              - Sid: PublishProductionBeanstalkBundles
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/releases/production/*'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Ref CostCenter
+        - Key: CmdbId
+          Value: !Ref CmdbId
+
+  DevGitHubDeploymentRole:
+    Type: AWS::IAM::Role
+    Condition: CreateDevGitHubDeploymentRole
+    Properties:
+      RoleName: !Sub 'CUSPFE-${ProjectName}-dev-github-deployment-role'
+      PermissionsBoundary: !Ref PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref ExistingGitHubOidcProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrganization}/${GitHubRepository}:environment:${DevGitHubEnvironment}'
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryPowerUser'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AdministratorAccess-AWSElasticBeanstalk'
+      Policies:
+        - PolicyName: DevApplicationRelease
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AuthenticateToEcr
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: PublishAndScanDevelopmentImages
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:CompleteLayerUpload
+                  - ecr:DescribeImageScanFindings
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ProjectName}/backend'
+                  - !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ProjectName}/frontend'
+              - Sid: CreateDevelopmentApplicationVersion
+                Effect: Allow
+                Action: elasticbeanstalk:CreateApplicationVersion
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:application/${ProjectName}'
+                  - !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:applicationversion/${ProjectName}/*'
+              - Sid: ReadDevelopmentReleaseState
+                Effect: Allow
+                Action:
+                  - elasticbeanstalk:DescribeApplicationVersions
+                  - elasticbeanstalk:DescribeEnvironments
+                Resource: '*'
+              - Sid: ReadDevelopmentAutoScalingState
+                Effect: Allow
+                Action: autoscaling:DescribeAutoScalingGroups
+                Resource: '*'
+              - Sid: UpdateDevelopmentEnvironment
+                Effect: Allow
+                Action: elasticbeanstalk:UpdateEnvironment
+                Resource: !Sub 'arn:${AWS::Partition}:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/${ProjectName}/${ProjectName}-dev'
+              - Sid: ReadDevelopmentEnvironmentStackTemplate
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:GetTemplate
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/awseb-*/*'
+              - Sid: LocateBeanstalkReleaseBucket
+                Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+              - Sid: ListDevelopmentVersionExtensionCache
+                Effect: Allow
+                Action: s3:ListBucketVersions
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - resources/_runtime/_embedded_extensions/*
+                      - resources/environments/*/_runtime/_embedded_extensions/*
+              - Sid: ListDevelopmentBeanstalkBucket
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+              - Sid: PublishDevelopmentBundle
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectAcl
+                  - s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/releases/dev/*'
+              - Sid: CacheDevelopmentVersionExtensions
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectAcl
+                  - s3:GetObjectVersion
+                  - s3:PutObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/resources/_runtime/_embedded_extensions/${ProjectName}/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/resources/environments/*/_runtime/_embedded_extensions/${ProjectName}/*'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Ref CostCenter
+        - Key: CmdbId
+          Value: !Ref CmdbId
+
+Outputs:
+  GitHubOidcProviderArn:
+    Condition: CreateGitHubDeploymentRoles
+    Value: !Ref ExistingGitHubOidcProviderArn
+  QaGitHubDeploymentRoleArn:
+    Condition: CreateGitHubDeploymentRoles
+    Value: !GetAtt QaGitHubDeploymentRole.Arn
+  ProductionGitHubDeploymentRoleArn:
+    Condition: CreateGitHubDeploymentRoles
+    Value: !GetAtt ProductionGitHubDeploymentRole.Arn
+  DevGitHubDeploymentRoleArn:
+    Condition: CreateDevGitHubDeploymentRole
+    Value: !GetAtt DevGitHubDeploymentRole.Arn
+  BeanstalkServiceRoleArn:
+    Value: !GetAtt BeanstalkServiceRole.Arn
